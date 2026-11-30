@@ -214,7 +214,9 @@ class SessionService:
             },
         }
 
-    async def create(self, scenario_id, *, user_id: str, model_id=None, is_test=False, space_id=None):
+    async def create(
+        self, scenario_id, *, user_id: str, model_id=None, is_test=False, space_id=None, scenario_version=None
+    ):
         async with SessionFactory() as db:
             scenario = await scenario_service.row(db, scenario_id)
             # 会话所在空间：发起时的当前空间（场景须在本空间或公共）；否则跟随场景所在空间
@@ -225,7 +227,9 @@ class SessionService:
             # 模型属于本次会话，与场景无关：显式选择优先，否则使用平台默认模型。
             config = await resolve_session_connection(db, model_id)
             chosen_version = (
-                scenario.current_version
+                scenario_version
+                if scenario_version is not None
+                else scenario.current_version
                 if is_test
                 else scenario.published_version or scenario.current_version
             )

@@ -26,6 +26,7 @@ jobs:
       - run: npm --prefix frontend ci
       - run: make lint
       - run: make build
+      - run: python -m pytest -q backend/tests/test_evaluation.py
       - run: make test
       - run: python -m playwright install --with-deps chromium
       - run: python scripts/check-business-api.py --browser

@@ -75,6 +75,7 @@ const navigation = [
   { path: '/agent/scenarios', label: '企业场景', icon: 'grid' },
   { path: '/agent/capabilities', label: '技能管理', icon: 'blocks' },
   { path: '/agent/conversations', label: '我的会话', icon: 'message' },
+  { path: '/agent/eval', label: 'AI 评测', icon: 'bar-chart-2-line' },
 ];
 const management = [
   { path: '/agent/models', label: '模型连接', icon: 'model' },

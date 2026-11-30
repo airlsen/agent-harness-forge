@@ -17,6 +17,7 @@ import PublishedSkillView from './views/capability/PublishedSkillView.vue';
 import PluginDetailView from './views/capability/PluginDetailView.vue';
 import TrajectoryView from './views/conversation/TrajectoryView.vue';
 import SpaceCenter from './views/space/SpaceCenter.vue';
+import EvaluationCenter from './views/evaluation/EvaluationCenter.vue';
 import './style.css';
 import './enterprise.css';
 import './styles/tokens.scss';
@@ -29,6 +30,7 @@ const router = createRouter({
     { path: '/agent/workbench', component: Workbench, meta: { title: '工作台' } },
     { path: '/agent/chat/:sessionId?', component: ChatWorkspace, meta: { title: '会话' } },
     { path: '/agent/conversations', component: ConversationCenter, meta: { title: '我的会话' } },
+    { path: '/agent/eval', component: EvaluationCenter, meta: { title: 'AI 评测' } },
     { path: '/agent/scenarios', component: ScenarioCenter, meta: { title: '企业场景' } },
     { path: '/agent/capabilities', component: CapabilityCenter, meta: { title: '技能管理' } },
     { path: '/agent/capabilities/plugins/:id', component: PluginDetailView, meta: { title: '插件详情' } },
