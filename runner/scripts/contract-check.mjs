@@ -48,7 +48,9 @@ check("'tools/execute' 瀑布存在", toolsEvents.includes("'tools/execute'"));
 // 模型出口：llm-pi-ai 的 OpenAI 兼容协议（modelRow 的 api）；实时输出：agent 的流式片段广播（forge-runtime/live-stream.js）
 const { supportedProtocols } = await import('@deepseek-ai/dsh-llm-pi-ai');
 check('llm-pi-ai 支持 openai-completions 协议', supportedProtocols().includes('openai-completions'));
-const agentTypes = await readFile(join(DSH, 'dsh-agent/lib/types/runtime-types.d.ts'), 'utf8').catch(() => '');
+const agentTypes = await readFile(join(DSH, 'dsh-agent/lib/types/runtime-types.d.ts'), 'utf8').catch(
+  () => '',
+);
 check("agent 事件 'agent/assistant-stream' 存在", agentTypes.includes("'agent/assistant-stream'"));
 
 const approval = await readFile(join(DSH, 'dsh-user-approval/lib/types/index.d.ts'), 'utf8').catch(() => '');
@@ -83,6 +85,7 @@ const providers = [
   ...PLATFORM.tools
     .filter((tool) => tool.provider.startsWith('@deepseek-ai/'))
     .map((tool) => [tool.name, tool.provider]),
+  ...(PLATFORM.catalogExtras ?? []).map((tool) => [tool.name, tool.provider]),
   ...Object.entries(ENGINE_TOOL_PROVIDERS),
 ];
 const checkedTools = new Set();
@@ -97,7 +100,8 @@ check('服务端身份 deepseek-harness-sdk-runtime', proto.includes('deepseek-h
 // 5. sdk 底座的每个内置插件都已归类，适配层写给插件的每个配置项插件仍然认识。
 //    sdk profile 的完整装配清单（dsh-base + dsh-sdk-app 补丁）直接让 dsh 自己展开，不手工解析补丁文件。
 const { DSH_PROFILE } = await import('../src/kernel/dsh/protocol.ts');
-const { SDK_KEPT, SDK_SWITCHED, SDK_OFF, buildRuntimePatch } = await import('../src/kernel/dsh/runtime-config.ts');
+const { SDK_KEPT, SDK_SWITCHED, SDK_OFF, buildRuntimePatch } =
+  await import('../src/kernel/dsh/runtime-config.ts');
 const dshHome = mkdtempSync(join(tmpdir(), 'forge-contract-dsh-'));
 let composed = '';
 try {
@@ -111,7 +115,9 @@ try {
 } finally {
   rmSync(dshHome, { recursive: true, force: true });
 }
-const builtin = new Map([...composed.matchAll(/^- id: ([\w-]+)\n {2}name: '([^']+)'/gm)].map((m) => [m[1], m[2]]));
+const builtin = new Map(
+  [...composed.matchAll(/^- id: ([\w-]+)\n {2}name: '([^']+)'/gm)].map((m) => [m[1], m[2]]),
+);
 check(`${DSH_PROFILE} profile 展开出内置插件`, builtin.size > 50, `${builtin.size} 个`);
 // 三张表互不重叠，且覆盖 sdk 的全部内置插件：升级带来没归类的新插件、或旧插件被移除，都在这里报出来
 const tables = { SDK_KEPT, SDK_SWITCHED: Object.keys(SDK_SWITCHED), SDK_OFF };
@@ -125,7 +131,9 @@ const unclassified = [...builtin.keys()].filter((id) => !owner.has(id));
 check(
   `sdk 的每个内置插件都已归入 SDK_KEPT / SDK_SWITCHED / SDK_OFF`,
   unclassified.length === 0,
-  unclassified.length ? `未归类：${unclassified.join('、')}（请在 runtime-config.ts 中决定保留、按能力开关还是关闭）` : '',
+  unclassified.length
+    ? `未归类：${unclassified.join('、')}（请在 runtime-config.ts 中决定保留、按能力开关还是关闭）`
+    : '',
 );
 const vanished = [...owner.keys()].filter((id) => !builtin.has(id));
 check(
@@ -177,9 +185,17 @@ rows.push(
 );
 // 能力全关的会话：只读沙箱、没有任何可选能力
 rows.push(
-  ...buildRuntimePatch({ ...basePlan, allowed: [], sandbox: 'read-only', skills: null, mcp: { cwd: '/tmp', servers: [] }, web: null }, GROUP_TOOLS).flatMap(
-    (row) => row.insert ?? [row],
-  ),
+  ...buildRuntimePatch(
+    {
+      ...basePlan,
+      allowed: [],
+      sandbox: 'read-only',
+      skills: null,
+      mcp: { cwd: '/tmp', servers: [] },
+      web: null,
+    },
+    GROUP_TOOLS,
+  ).flatMap((row) => row.insert ?? [row]),
 );
 const configSchema = async (pkg) => {
   const mod = await import(pkg).catch(() => null);

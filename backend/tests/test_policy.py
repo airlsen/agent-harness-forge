@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from src.api.core.database import Base
 from src.api.models.platform import PlatformSetting
 from src.api.services.settings_service import DEFAULT_POLICY, TOOLS, PolicyInput, get_policy
+from src.api.services.space_service import catalog_tool_states
 
 
 @pytest_asyncio.fixture
@@ -49,6 +50,30 @@ def test_write_is_a_direct_write_not_an_approval_tool():
     assert "requireWriteApproval" not in DEFAULT_POLICY
     # 修改与交付随写入开放，不在策略里单独管控
     assert not {"edit", "present"} & {tool["name"] for tool in TOOLS}
+
+
+@pytest.mark.asyncio
+async def test_tool_catalog_shows_native_tools_without_granting_new_policy_controls(db):
+    db.add(PlatformSetting(key="policy", value={"allowedTools": ["read", "bash"]}))
+    await db.commit()
+    catalog = {tool["name"]: tool for tool in await catalog_tool_states(db, None)}
+    assert {
+        "read",
+        "write",
+        "edit",
+        "present",
+        "glob",
+        "grep",
+        "skill",
+        "web_search",
+        "web_fetch",
+    } <= catalog.keys()
+    assert catalog["glob"]["available"] is True
+    assert catalog["edit"]["available"] is False
+    assert catalog["present"]["policyAllowed"] is False
+    assert catalog["skill"]["available"] is None  # 需要会话授权，目录无法代替会话状态
+    assert catalog["skill_run_script"]["source"] == "Forge"
+    assert {"glob", "grep", "skill", "web_search", "web_fetch"}.isdisjoint({tool["name"] for tool in TOOLS})
 
 
 def test_default_limits_fit_long_agent_turns():

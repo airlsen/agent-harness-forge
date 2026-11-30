@@ -309,6 +309,10 @@ export interface Tool {
   spaceEnabled?: boolean;
   /** 真正可用：执行策略允许 且 当前空间开启 */
   available?: boolean;
+  /** 目录工具的来源与装配条件；不表示当前会话已经装配。 */
+  source?: 'DSH' | 'Forge';
+  requires?: string;
+  group?: string;
 }
 export interface ModelConnection {
   id?: number;

@@ -35,6 +35,20 @@ def builtin_tools() -> list[dict]:
     return [{field: tool[field] for field in TOOL_FIELDS} for tool in tools if not tool.get("follows")]
 
 
+def catalog_tools() -> list[dict]:
+    """展示实际接入的工具；附属工具与按会话装配的工具不加入策略可选项。"""
+    data = platform_contract()
+    return [
+        {
+            **{field: tool[field] for field in TOOL_FIELDS},
+            "source": "DSH" if tool["provider"].startswith("@deepseek-ai/") else "Forge",
+            "requires": tool.get("requires") or tool.get("follows") or tool["name"],
+            "group": tool.get("group", "extension"),
+        }
+        for tool in [*data["tools"], *data.get("catalogExtras", [])]
+    ]
+
+
 def platform_tool_names() -> set[str]:
     """平台保留的全部工具名（含附属工具与已下线的旧名）：受管插件的工具不得与之重名。"""
     return {tool["name"] for tool in platform_contract()["tools"]} | set(renamed_tools())

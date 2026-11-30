@@ -106,9 +106,9 @@ const sceneIcon = computed(
 const sceneDescription = computed(
   () => chat.current?.bundle?.meta?.scenarioDescription ?? selected.value?.payload.description ?? '',
 );
-// Runner 为每个会话补齐基础能力（读取、生成与修改文件、终端），平台策略 allowedTools 仍是上限；
+// Runner 为每个会话补齐基础能力，策略仍是上限；关联代码另外开放只读搜索。
 // 旧会话快照里的旧工具名（workspace_* 等）先换成新名
-const BASE_TOOLS = ['read', 'write', 'bash'];
+const BASE_TOOLS = ['read', 'write', 'bash', 'ask_user_question'];
 const canonicalList = (names: string[]) => names.map(canonicalToolName).filter(Boolean);
 const selectedTools = computed(() => {
   const declared = canonicalList(
@@ -119,7 +119,16 @@ const selectedTools = computed(() => {
   const rawCeiling = chat.current?.bundle?.meta?.policy?.allowedTools;
   const ceiling = Array.isArray(rawCeiling) ? canonicalList(rawCeiling) : null;
   const names = new Set([...BASE_TOOLS, ...declared].filter((name) => !ceiling || ceiling.includes(name)));
-  return app.tools.filter((t) => names.has(t.name));
+  if (linkedCode.value.length) names.add('read');
+  const hasSkill = extensionSkills.value.some((skill) => !skill.missing);
+  const web = Boolean(extensionWeb.value) && !webIssue.value;
+  return app.catalogTools.filter((tool) => {
+    if (tool.name === 'skill_run_script') return false; // 仅 Skill 带脚本时才装配，目录已有说明
+    if (tool.requires === 'skill') return hasSkill;
+    if (tool.requires === 'web_search') return web && (chat.capabilityOptions?.web.searchReady ?? false);
+    if (tool.requires === 'web_fetch') return web && (chat.capabilityOptions?.web.fetchEnabled ?? false);
+    return names.has(tool.requires ?? tool.name);
+  });
 });
 const welcome = computed(() => !chat.messages.length && !chat.outgoing && !loadError.value);
 // 会话状态只保留过程事件（底层轨迹只计数、流式片段只拼接实时正文），这里不再逐条过滤
@@ -847,15 +856,18 @@ async function quoteMessage(text: string) {
         </div>
         <div class="context-section">
           <h3>
-            基础工具 <span>{{ selectedTools.length }}</span>
+            已配置的内置工具 <span>{{ selectedTools.length }}</span>
           </h3>
-          <p class="small-text muted-text">平台基础能力，始终开启；以平台策略为上限。</p>
+          <p class="small-text muted-text">
+            依据会话快照与已提交的能力选择展示；扩展能力从下一轮生效，实际调用可在「过程」查看。
+          </p>
           <div v-for="tool in selectedTools" :key="tool.name" class="context-tool">
             <span><Icon :name="tool.icon" :size="16" /></span>
             <div>
-              <strong>{{ tool.title }}</strong><small>{{
-                tool.permission === 'read' ? '只读操作' : '写入会话目录 · 无需确认'
-              }}</small>
+              <strong>{{ tool.title }}</strong><small
+                >{{ tool.source ?? '平台' }} ·
+                {{ tool.permission === 'read' ? '只读操作' : '受会话策略限制' }}</small
+              >
             </div>
             <Icon :name="tool.permission === 'read' ? 'check' : 'edit'" :size="13" />
           </div>
