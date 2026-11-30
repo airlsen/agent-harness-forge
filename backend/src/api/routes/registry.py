@@ -20,7 +20,7 @@ from ..services.plugin_service import (
 from ..services.runner_client import runner_client
 from ..models.registry import PluginRegistry
 from ..services.settings_service import list_connections
-from ..services.space_service import current_space, tool_states, visible_filter
+from ..services.space_service import catalog_tool_states, current_space, tool_states, visible_filter
 from ..utils.response import ResponseUtil
 
 router = APIRouter()
@@ -29,7 +29,9 @@ router = APIRouter()
 @router.get("/tools")
 async def tools(db: AsyncSession = Depends(get_session), space_id: int | None = Depends(current_space)):
     # 基础工具清单 + 当前空间是否开启、执行策略是否允许（available = 两者都满足）
-    return ResponseUtil.ok({"items": await tool_states(db, space_id)})
+    return ResponseUtil.ok(
+        {"items": await tool_states(db, space_id), "catalogItems": await catalog_tool_states(db, space_id)}
+    )
 
 
 @router.get("/plugins")

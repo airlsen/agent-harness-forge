@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select, text, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..core.contracts import canonical_tools
+from ..core.contracts import canonical_tools, catalog_tools
 from ..core.database import get_session
 from ..models.agent_scenario import AgentScenario, AgentScenarioVersion
 from ..models.agent_session import AgentSession
@@ -167,6 +167,28 @@ async def tool_states(db: AsyncSession, space_id: int | None) -> list[dict]:
             "available": tool["name"] in allowed and tool["name"] not in off,
         }
         for tool in TOOLS
+    ]
+
+
+async def catalog_tool_states(db: AsyncSession, space_id: int | None) -> list[dict]:
+    """目录包含 DSH 随读取/写入开放的工具，Skill 与联网工具标为按会话装配。"""
+    policy = await get_policy(db)
+    allowed = set(policy.get("allowedTools", []))
+    off = await disabled_tools(db, space_id)
+    return [
+        {
+            **tool,
+            "policyAllowed": tool["requires"] in allowed
+            if tool["requires"] not in {"skill", "web_search", "web_fetch"}
+            else None,
+            "spaceEnabled": tool["requires"] not in off
+            if tool["requires"] not in {"skill", "web_search", "web_fetch"}
+            else None,
+            "available": tool["requires"] in allowed and tool["requires"] not in off
+            if tool["requires"] not in {"skill", "web_search", "web_fetch"}
+            else None,
+        }
+        for tool in catalog_tools()
     ]
 
 

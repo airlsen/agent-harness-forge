@@ -31,9 +31,20 @@ export interface PlatformLimits {
   skillFileBytes: number;
   skillFilesTotalBytes: number;
 }
+export interface CatalogTool {
+  name: string;
+  title: string;
+  description: string;
+  permission: 'read' | 'write';
+  icon: string;
+  provider: string;
+  requires: string;
+}
 export interface PlatformContract {
   version: number;
   tools: PlatformTool[];
+  /** 已接入但由读取/Skill/联网等能力间接装配，不单独出现在策略中的 DSH 工具 */
+  catalogExtras?: CatalogTool[];
   /** 已下线的旧工具名 → 新工具名；空串表示该能力已由 DSH 自动提供（如当前时间），不再是工具 */
   renamed: Record<string, string>;
   limits: PlatformLimits;
@@ -64,6 +75,25 @@ export function loadPlatformContract(path = PLATFORM_CONTRACT_PATH): PlatformCon
     if (!GROUPS.includes(tool.group))
       throw new Error(`平台契约中的工具 ${tool.name} 分组无效：${tool.group}`);
     if (names.has(tool.name)) throw new Error(`平台契约中的工具重复：${tool.name}`);
+    names.add(tool.name);
+  }
+  for (const tool of data.catalogExtras ?? []) {
+    for (const field of [
+      'name',
+      'title',
+      'description',
+      'permission',
+      'icon',
+      'provider',
+      'requires',
+    ] as const)
+      if (typeof tool[field] !== 'string' || !tool[field])
+        throw new Error(`平台契约中的目录工具 ${tool.name ?? '?'} 缺少字段 ${field}`);
+    if (names.has(tool.name)) throw new Error(`平台契约中的目录工具重复：${tool.name}`);
+    if (!tool.provider.startsWith('@deepseek-ai/'))
+      throw new Error(`平台契约中的目录工具 ${tool.name} 应由 DSH 提供`);
+    if (!names.has(tool.requires) && !['skill', 'web_search', 'web_fetch'].includes(tool.requires))
+      throw new Error(`平台契约中的目录工具 ${tool.name} 装配条件无效：${tool.requires}`);
     names.add(tool.name);
   }
   for (const tool of data.tools) {

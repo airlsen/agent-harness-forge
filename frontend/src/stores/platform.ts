@@ -22,6 +22,7 @@ export const usePlatform = defineStore('platform', {
     scenarios: [] as Scenario[],
     conversations: [] as Conversation[],
     tools: [] as Tool[],
+    catalogTools: [] as Tool[],
     connection: null as ModelConnection | null,
     // 聊天模型选择：仅启用的模型；defaultId 为平台默认（未设置时为最早的启用配置）
     modelOptions: [] as ModelOption[],
@@ -117,7 +118,7 @@ export const usePlatform = defineStore('platform', {
         const [scenarios, sessions, tools, connection, runtime, models] = await Promise.all([
           api<Scenario[]>('/agent-scenarios'),
           api<{ items: Conversation[] }>('/agent/sessions'),
-          api<{ items: Tool[] }>('/registry/tools'),
+          api<{ items: Tool[]; catalogItems?: Tool[] }>('/registry/tools'),
           api<ModelConnection>('/models/connection'),
           api<RuntimeStatus>('/runtime/status'),
           api<{ items: ModelOption[]; defaultId: number | null }>('/models/options'),
@@ -125,6 +126,7 @@ export const usePlatform = defineStore('platform', {
         this.scenarios = scenarios;
         this.conversations = sessions.items;
         this.tools = tools.items;
+        this.catalogTools = tools.catalogItems ?? tools.items;
         this.connection = connection;
         this.runtime = runtime;
         this.modelOptions = models.items;
@@ -143,7 +145,9 @@ export const usePlatform = defineStore('platform', {
     },
     /** 基础工具清单（含当前空间是否开启、执行策略是否允许） */
     async refreshTools() {
-      this.tools = (await api<{ items: Tool[] }>('/registry/tools')).items;
+      const result = await api<{ items: Tool[]; catalogItems?: Tool[] }>('/registry/tools');
+      this.tools = result.items;
+      this.catalogTools = result.catalogItems ?? result.items;
     },
     async refreshModelOptions() {
       const models = await api<{ items: ModelOption[]; defaultId: number | null }>('/models/options');
