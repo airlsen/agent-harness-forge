@@ -214,7 +214,9 @@ class SessionService:
             },
         }
 
-    async def create(self, scenario_id, *, user_id: str, model_id=None, is_test=False, space_id=None, scenario_version=None):
+    async def create(
+        self, scenario_id, *, user_id: str, model_id=None, is_test=False, space_id=None, scenario_version=None
+    ):
         async with SessionFactory() as db:
             scenario = await scenario_service.row(db, scenario_id)
             # 会话所在空间：发起时的当前空间（场景须在本空间或公共）；否则跟随场景所在空间

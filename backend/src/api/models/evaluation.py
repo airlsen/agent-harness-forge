@@ -1,8 +1,10 @@
 """评测数据集和批次。案例与运行结果保存快照，避免编辑数据集影响历史报告。"""
+
 from datetime import datetime
 from sqlalchemy import JSON, DateTime, Integer, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 from ..core.database import Base
+
 
 class EvalDataset(Base):
     __tablename__ = "eval_dataset"
@@ -12,6 +14,7 @@ class EvalDataset(Base):
     cases: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
+
 
 class EvalRun(Base):
     __tablename__ = "eval_run"

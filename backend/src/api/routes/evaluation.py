@@ -1,4 +1,5 @@
 """评测 API：数据集和运行记录按创建账号隔离。"""
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
@@ -9,6 +10,7 @@ from ..services.evaluation_service import eval_service, dataset_view, run_view, 
 from ..utils.response import ResponseUtil
 
 router = APIRouter()
+
 
 class EvalCaseInput(BaseModel):
     input: str = Field(min_length=1, max_length=12000)
@@ -28,38 +30,48 @@ class EvalCaseInput(BaseModel):
             raise ValueError("检查词不能超过 100 字")
         return self
 
+
 class DatasetInput(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     cases: list[EvalCaseInput] = Field(min_length=1, max_length=MAX_CASES)
+
 
 class StartInput(BaseModel):
     datasetId: int = Field(gt=0)
     scenarioId: int = Field(gt=0)
     modelId: int | None = Field(default=None, gt=0)
 
+
 @router.get("/datasets")
 async def datasets(request: Request, db: AsyncSession = Depends(get_session)):
-    rows = (await db.scalars(
-        select(EvalDataset).where(EvalDataset.owner_id == request.state.user.id)
-        .order_by(EvalDataset.id.desc())
-    )).all()
+    rows = (
+        await db.scalars(
+            select(EvalDataset)
+            .where(EvalDataset.owner_id == request.state.user.id)
+            .order_by(EvalDataset.id.desc())
+        )
+    ).all()
     return ResponseUtil.ok({"items": [dataset_view(row) for row in rows]})
+
 
 @router.post("/datasets")
 async def create_dataset(payload: DatasetInput, request: Request, db: AsyncSession = Depends(get_session)):
     name = payload.name.strip()
     if not name:
         raise HTTPException(422, "请输入数据集名称")
-    row = EvalDataset(owner_id=request.state.user.id, name=name,
-                      cases=[case.model_dump() for case in payload.cases])
+    row = EvalDataset(
+        owner_id=request.state.user.id, name=name, cases=[case.model_dump() for case in payload.cases]
+    )
     db.add(row)
     await db.commit()
     await db.refresh(row)
     return ResponseUtil.ok(dataset_view(row))
 
+
 @router.put("/datasets/{dataset_id}")
-async def update_dataset(dataset_id: int, payload: DatasetInput, request: Request,
-                         db: AsyncSession = Depends(get_session)):
+async def update_dataset(
+    dataset_id: int, payload: DatasetInput, request: Request, db: AsyncSession = Depends(get_session)
+):
     row = await eval_service.dataset(db, dataset_id, request.state.user.id)
     row.name = payload.name.strip()
     row.cases = [case.model_dump() for case in payload.cases]
@@ -67,20 +79,28 @@ async def update_dataset(dataset_id: int, payload: DatasetInput, request: Reques
     await db.refresh(row)
     return ResponseUtil.ok(dataset_view(row))
 
+
 @router.get("/runs")
 async def runs(request: Request, db: AsyncSession = Depends(get_session)):
-    rows = (await db.scalars(
-        select(EvalRun).where(EvalRun.owner_id == request.state.user.id)
-        .order_by(EvalRun.id.desc()).limit(30)
-    )).all()
+    rows = (
+        await db.scalars(
+            select(EvalRun)
+            .where(EvalRun.owner_id == request.state.user.id)
+            .order_by(EvalRun.id.desc())
+            .limit(30)
+        )
+    ).all()
     return ResponseUtil.ok({"items": [run_view(row) for row in rows]})
+
 
 @router.post("/runs")
 async def start_run(payload: StartInput, request: Request):
     return ResponseUtil.ok(
-        await eval_service.start(payload.datasetId, payload.scenarioId,
-                                 payload.modelId, request.state.user.id)
+        await eval_service.start(
+            payload.datasetId, payload.scenarioId, payload.modelId, request.state.user.id
+        )
     )
+
 
 @router.get("/runs/{run_id}")
 async def get_run(run_id: int, request: Request, db: AsyncSession = Depends(get_session)):
