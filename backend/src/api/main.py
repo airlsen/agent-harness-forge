@@ -19,6 +19,7 @@ from .routes import (
     governance,
     llm,
     question,
+    evaluation,
     registry,
     auth,
     model,
@@ -31,6 +32,7 @@ from .services.plugin_service import seed_plugins
 from .services.session_service import session_service
 from .services.runner_client import runner_client
 from .services.scheduler import scheduler
+from .services.evaluation_service import eval_service
 from .services.settings_service import get_connection
 from .utils.response import ResponseUtil
 
@@ -50,6 +52,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         runner_client.code_root = str((saved.value or {}).get("root") or "") if saved else ""
     # 上次停止时未结束的会话：先问 Runner，再接回、补录或标记中断
     await session_service.reconcile()
+    await eval_service.reconcile()
     # 定时任务：服务保活、会话文件过期清理等（见 services/scheduler.py）
     scheduler.start()
     yield
@@ -108,6 +111,7 @@ app.include_router(agent_scenario.router, prefix="/api/agent-scenarios", tags=["
 app.include_router(agent_session.router, prefix="/api/agent/sessions", tags=["session"])
 app.include_router(approval.router, prefix="/api/agent/approvals", tags=["approval"])
 app.include_router(question.router, prefix="/api/agent/questions", tags=["question"])
+app.include_router(evaluation.router, prefix="/api/eval", tags=["evaluation"])
 app.include_router(code.router, prefix="/api/code", tags=["code"])
 app.include_router(capability.router, prefix="/api/capabilities", tags=["capabilities"])
 app.include_router(registry.router, prefix="/api/registry", tags=["registry"])
