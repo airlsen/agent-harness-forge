@@ -1,6 +1,7 @@
 """评测 API：数据集和运行记录按创建账号隔离。"""
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,6 +9,7 @@ from ..core.database import get_session
 from ..models.evaluation import EvalDataset, EvalRun
 from ..services.evaluation_service import eval_service, dataset_view, run_view, MAX_CASES
 from ..utils.response import ResponseUtil
+from ..services.space_service import current_space
 
 router = APIRouter()
 
@@ -17,6 +19,7 @@ class EvalCaseInput(BaseModel):
     expectedOutcome: str = Field(default="", max_length=4000)
     mustContain: list[str] = Field(default_factory=list, max_length=12)
     mustNotContain: list[str] = Field(default_factory=list, max_length=12)
+    expectedTools: list[str] = Field(default_factory=list, max_length=12)
 
     @model_validator(mode="after")
     def validate_case(self):
@@ -24,9 +27,12 @@ class EvalCaseInput(BaseModel):
         self.expectedOutcome = self.expectedOutcome.strip()
         self.mustContain = [item.strip() for item in self.mustContain if item.strip()]
         self.mustNotContain = [item.strip() for item in self.mustNotContain if item.strip()]
-        if not self.input or not (self.expectedOutcome or self.mustContain or self.mustNotContain):
+        self.expectedTools = [item.strip() for item in self.expectedTools if item.strip()]
+        if not self.input or not (
+            self.expectedOutcome or self.mustContain or self.mustNotContain or self.expectedTools
+        ):
             raise ValueError("每条案例都需要任务及至少一项预期结果或检查规则")
-        if any(len(item) > 100 for item in [*self.mustContain, *self.mustNotContain]):
+        if any(len(item) > 100 for item in [*self.mustContain, *self.mustNotContain, *self.expectedTools]):
             raise ValueError("检查词不能超过 100 字")
         return self
 
@@ -38,8 +44,17 @@ class DatasetInput(BaseModel):
 
 class StartInput(BaseModel):
     datasetId: int = Field(gt=0)
-    scenarioId: int = Field(gt=0)
+    targetType: Literal["scenario", "skill"] = "scenario"
+    targetId: int | None = Field(default=None, gt=0)
+    scenarioId: int | None = Field(default=None, gt=0)  # 旧客户端兼容
     modelId: int | None = Field(default=None, gt=0)
+    judgeModelId: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def target(self):
+        if not (self.targetId or (self.targetType == "scenario" and self.scenarioId)):
+            raise ValueError("请选择评测对象")
+        return self
 
 
 @router.get("/datasets")
@@ -94,10 +109,16 @@ async def runs(request: Request, db: AsyncSession = Depends(get_session)):
 
 
 @router.post("/runs")
-async def start_run(payload: StartInput, request: Request):
+async def start_run(payload: StartInput, request: Request, space_id: int | None = Depends(current_space)):
     return ResponseUtil.ok(
         await eval_service.start(
-            payload.datasetId, payload.scenarioId, payload.modelId, request.state.user.id
+            payload.datasetId,
+            payload.targetType,
+            payload.targetId or payload.scenarioId,
+            payload.modelId,
+            payload.judgeModelId,
+            request.state.user.id,
+            space_id,
         )
     )
 

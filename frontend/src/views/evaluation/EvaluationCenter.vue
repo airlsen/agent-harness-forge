@@ -3,9 +3,25 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { api, post, put } from '../../api/client';
 import { usePlatform } from '../../stores/platform';
 import Icon from '../../components/base/ForgeIcon.vue';
+import CatalogFilter from '../../components/catalog/CatalogFilter.vue';
+import type { PublishedSkillSummary } from '../../types/skill';
 
-type Case = { input: string; expectedOutcome: string; mustContain: string[]; mustNotContain: string[] };
-type Dataset = { id: number; name: string; cases: Case[] };
+type Case = {
+  input: string;
+  expectedOutcome: string;
+  mustContain: string[];
+  mustNotContain: string[];
+  expectedTools?: string[];
+};
+type Dataset = { id: number; name: string; cases: Case[]; updatedAt?: string; createdAt?: string };
+type Metric = {
+  key: string;
+  name: string;
+  score: number;
+  threshold: number;
+  passed: boolean;
+  reason: string;
+};
 type Result = {
   status: string;
   sessionId?: number;
@@ -13,6 +29,7 @@ type Result = {
   reason?: string;
   tokensIn?: number;
   tokensOut?: number;
+  metrics?: Metric[];
 };
 type Run = {
   id: number;
@@ -21,21 +38,39 @@ type Run = {
   scenarioId: number;
   scenarioName: string;
   scenarioVersion: number;
+  targetType?: 'skill' | 'scenario';
+  targetId?: number;
+  targetName?: string;
+  targetVersion?: number;
   modelId: number | null;
+  judgeModelId?: number | null;
   status: string;
   cases: Case[];
   results: Result[];
   passed: number;
+  failed?: number;
+  errors?: number;
   total: number;
   createdAt: string;
 };
-type EditorCase = { input: string; expectedOutcome: string; mustContain: string; mustNotContain: string };
+type EditorCase = {
+  input: string;
+  expectedOutcome: string;
+  mustContain: string;
+  mustNotContain: string;
+  expectedTools: string;
+};
 const app = usePlatform();
+const tab = ref<'datasets' | 'runs'>('datasets');
+const targetType = ref<'skill' | 'scenario'>('scenario');
+const selectedTarget = ref<number>();
+const skills = ref<PublishedSkillSummary[]>([]);
 const datasets = ref<Dataset[]>([]);
 const runs = ref<Run[]>([]);
 const selectedDataset = ref<number>();
-const selectedScenario = ref<number>();
 const selectedModel = ref<number>();
+const selectedJudgeModel = ref<number>();
+const showSettings = ref(false);
 const selectedRun = ref<Run | null>(null);
 const editing = ref(false);
 const editingId = ref<number | null>(null);
@@ -53,6 +88,24 @@ const scenarioOptions = computed(() =>
     label: scenario.payload.name,
   })),
 );
+const skillOptions = computed(() =>
+  skills.value.map((skill) => ({ value: skill.id, label: skill.name + ' · v' + skill.version })),
+);
+const targetOptions = computed(() =>
+  targetType.value === 'skill' ? skillOptions.value : scenarioOptions.value,
+);
+const tabOptions = computed(() => [
+  { value: 'datasets', label: '数据集', count: datasets.value.length },
+  { value: 'runs', label: '评测', count: runs.value.length },
+]);
+const latestRun = computed(() => new Map([...runs.value].reverse().map((run) => [run.datasetId, run])));
+function shortDate(value?: string) {
+  return value ? new Date(value).toLocaleDateString('zh-CN') : '—';
+}
+const targetTypeOptions = [
+  { value: 'scenario', label: '场景' },
+  { value: 'skill', label: 'Skill' },
+];
 const datasetOptions = computed(() =>
   datasets.value.map((item) => ({
     value: item.id,
@@ -79,7 +132,7 @@ function label(status: string) {
   return stateLabel[status] ?? status;
 }
 function newCase(): EditorCase {
-  return { input: '', expectedOutcome: '', mustContain: '', mustNotContain: '' };
+  return { input: '', expectedOutcome: '', mustContain: '', mustNotContain: '', expectedTools: '' };
 }
 function terms(value: string) {
   return value
@@ -95,18 +148,21 @@ function openEditor(dataset?: Dataset) {
     expectedOutcome: item.expectedOutcome,
     mustContain: item.mustContain.join('\n'),
     mustNotContain: item.mustNotContain.join('\n'),
+    expectedTools: (item.expectedTools ?? []).join('\n'),
   })) ?? [newCase()];
   editing.value = true;
 }
 async function refresh(silent = false) {
   if (!silent) loading.value = true;
   try {
-    const [ds, history] = await Promise.all([
+    const [ds, history, published] = await Promise.all([
       api<{ items: Dataset[] }>('/eval/datasets'),
       api<{ items: Run[] }>('/eval/runs'),
+      api<{ items: PublishedSkillSummary[] }>('/skills/published'),
     ]);
     datasets.value = ds.items;
     runs.value = history.items;
+    skills.value = published.items;
     if (selectedRun.value)
       selectedRun.value = history.items.find((item) => item.id === selectedRun.value?.id) ?? null;
     if (selectedDataset.value && !ds.items.some((item) => item.id === selectedDataset.value))
@@ -129,11 +185,16 @@ async function save() {
     expectedOutcome: item.expectedOutcome.trim(),
     mustContain: terms(item.mustContain),
     mustNotContain: terms(item.mustNotContain),
+    expectedTools: terms(item.expectedTools),
   }));
   if (
     items.some(
       (item) =>
-        !item.input || (!item.expectedOutcome && !item.mustContain.length && !item.mustNotContain.length),
+        !item.input ||
+        (!item.expectedOutcome &&
+          !item.mustContain.length &&
+          !item.mustNotContain.length &&
+          !item.expectedTools.length),
     )
   ) {
     error.value = '每条案例都需要任务及至少一项预期结果或检查规则';
@@ -147,6 +208,7 @@ async function save() {
       : await post<Dataset>('/eval/datasets', payload);
     await refresh();
     selectedDataset.value = data.id;
+    tab.value = 'datasets';
     editing.value = false;
     error.value = '';
     app.toast('数据集已保存');
@@ -157,15 +219,18 @@ async function save() {
   }
 }
 async function start() {
-  if (!selectedDataset.value || !selectedScenario.value || starting.value) return;
+  if (!selectedDataset.value || !selectedTarget.value || starting.value) return;
   starting.value = true;
   try {
     const run = await post<Run>('/eval/runs', {
       datasetId: selectedDataset.value,
-      scenarioId: selectedScenario.value,
+      targetType: targetType.value,
+      targetId: selectedTarget.value,
       modelId: selectedModel.value ?? null,
+      judgeModelId: selectedJudgeModel.value ?? null,
     });
     selectedRun.value = run;
+    tab.value = 'runs';
     error.value = '';
     app.toast('评测已开始');
     await refresh(true);
@@ -174,6 +239,16 @@ async function start() {
   } finally {
     starting.value = false;
   }
+}
+function useDataset(dataset: Dataset) {
+  selectedDataset.value = dataset.id;
+  selectedRun.value = null;
+  tab.value = 'runs';
+}
+function switchTarget(value: string) {
+  if (value !== 'skill' && value !== 'scenario') return;
+  targetType.value = value;
+  selectedTarget.value = undefined;
 }
 onMounted(() => {
   void refresh();
@@ -192,113 +267,198 @@ onUnmounted(() => {
       <div class="page-heading">
         <div>
           <h1>AI 评测</h1>
-          <p>用同一组任务检验场景的实际执行效果。</p>
+          <p>用同一组任务检验 Skill 或场景的实际执行效果。</p>
         </div>
       </div>
       <a-alert v-if="error" type="error" show-icon :message="error" class="eval-alert" />
-      <div class="eval-panel">
+      <CatalogFilter v-model:value="tab" :options="tabOptions" aria-label="评测页面" class="eval-tabs" />
+      <section v-if="tab === 'datasets'" class="eval-panel">
         <div class="eval-panel-title">
           <div>
-            <h2>发起评测</h2>
-            <p>选择数据集和已发布场景，逐条运行真实会话。</p>
+            <h2>数据集</h2>
+            <p>先准备真实任务和预期，再用于 Skill 或场景评测。</p>
           </div>
-          <a-button @click="openEditor()"><Icon name="plus" :size="16" />新建数据集</a-button>
+          <a-button type="primary" @click="openEditor()"><Icon name="plus" :size="16" />新建数据集</a-button>
         </div>
-        <div class="eval-form">
-          <label
-            >数据集
-            <a-select v-model:value="selectedDataset" :options="datasetOptions" placeholder="选择数据集" />
-          </label>
-          <label
-            >场景
-            <a-select
-              v-model:value="selectedScenario"
-              :options="scenarioOptions"
-              placeholder="选择已发布场景"
+        <a-empty
+          v-if="!datasets.length && !loading"
+          description="还没有数据集，先添加一组评测案例"
+          class="eval-empty"
+        >
+          <a-button type="primary" @click="openEditor()">新建数据集</a-button>
+        </a-empty>
+        <div v-else class="eval-datasets">
+          <div v-for="dataset in datasets" :key="dataset.id" class="eval-dataset">
+            <div>
+              <strong>{{ dataset.name }}</strong>
+              <p>
+                {{ dataset.cases.length }} 条案例 · 最近更新
+                {{ shortDate(dataset.updatedAt || dataset.createdAt) }}
+                <template v-if="latestRun.get(dataset.id)">
+                  · 最近评测 {{ label(latestRun.get(dataset.id)!.status) }}
+                </template>
+              </p>
+            </div>
+            <div class="eval-actions">
+              <a-button @click="openEditor(dataset)">查看 / 编辑</a-button>
+              <a-button type="primary" @click="useDataset(dataset)">发起评测</a-button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <template v-else>
+        <section class="eval-panel">
+          <div class="eval-panel-title">
+            <div>
+              <h2>发起评测</h2>
+              <p>逐条运行真实会话，再由 DeepEval 评判结果。</p>
+            </div>
+          </div>
+          <div class="eval-target-type">
+            <span>评测对象</span
+            ><CatalogFilter
+              :value="targetType"
+              :options="targetTypeOptions"
+              aria-label="评测对象"
+              @update:value="switchTarget"
             />
-          </label>
-          <label
-            >模型
-            <a-select
-              v-model:value="selectedModel"
-              :options="modelOptions"
-              allow-clear
-              placeholder="使用默认模型"
-            />
-          </label>
-          <a-button
-            type="primary"
-            :loading="starting"
-            :disabled="
-              !selectedDataset || !selectedScenario || runs.some((item) => item.status === 'running')
-            "
-            @click="start"
-            >运行评测</a-button
-          >
-        </div>
-        <div v-if="selectedDataset" class="eval-dataset-info">
-          {{ datasets.find((item) => item.id === selectedDataset)?.cases.length }} 条案例
-          <a-button type="link" @click="openEditor(datasets.find((item) => item.id === selectedDataset))"
-            >查看 / 编辑案例</a-button
-          >
-        </div>
-        <p class="eval-note">运行会调用模型并产生费用；需要人工确认或回答的问题将标记为“需人工处理”。</p>
-      </div>
-
-      <div class="eval-panel">
-        <div class="eval-panel-title">
-          <div>
-            <h2>评测记录</h2>
-            <p>历史批次保留当时的数据集案例与场景版本。</p>
           </div>
-          <a-button :loading="loading" @click="refresh()"><Icon name="refresh" :size="16" />刷新</a-button>
-        </div>
-        <a-empty v-if="!runs.length && !loading" description="还没有评测记录" />
-        <div v-else class="eval-runs">
-          <button
-            v-for="run in runs"
-            :key="run.id"
-            type="button"
-            class="eval-run"
-            :class="{ selected: selectedRun?.id === run.id }"
-            @click="selectedRun = run"
-          >
-            <strong>{{ run.datasetName }}</strong>
-            <span>{{ run.scenarioName }} · v{{ run.scenarioVersion }}</span>
-            <span>{{ label(run.status) }} · {{ run.passed }}/{{ run.total }} 通过</span>
-          </button>
-        </div>
-      </div>
-
-      <div v-if="selectedRun" class="eval-panel" aria-live="polite">
-        <div class="eval-panel-title">
-          <div>
-            <h2>逐条结果</h2>
-            <p>
-              {{ selectedRun.datasetName }} · {{ selectedRun.scenarioName }} v{{
-                selectedRun.scenarioVersion
-              }}
-              · {{ selectedRun.passed }}/{{ selectedRun.total }} 通过
-            </p>
-          </div>
-        </div>
-        <div class="eval-results">
-          <details v-for="(item, index) in selectedRun.results" :key="index" class="eval-result">
-            <summary>
-              <span class="eval-case-title">{{ index + 1 }}. {{ selectedRun.cases[index]?.input }}</span>
-              <span :class="'eval-status ' + item.status">{{ label(item.status) }}</span>
-            </summary>
-            <p v-if="selectedRun.cases[index]?.expectedOutcome">
-              <strong>预期：</strong>{{ selectedRun.cases[index].expectedOutcome }}
-            </p>
-            <p v-if="item.reason"><strong>判断：</strong>{{ item.reason }}</p>
-            <p v-if="item.answer" class="eval-answer"><strong>实际回复：</strong>{{ item.answer }}</p>
-            <RouterLink v-if="item.sessionId" :to="'/agent/chat/' + item.sessionId" class="text-link"
-              >查看完整会话和执行过程</RouterLink
+          <div class="eval-form">
+            <label
+              >{{ targetType === 'skill' ? 'Skill' : '场景' }}
+              <a-select
+                v-model:value="selectedTarget"
+                :options="targetOptions"
+                :placeholder="targetType === 'skill' ? '选择已发布 Skill' : '选择已发布场景'"
+              />
+            </label>
+            <label
+              >数据集<a-select
+                v-model:value="selectedDataset"
+                :options="datasetOptions"
+                placeholder="选择数据集"
+            /></label>
+            <a-button
+              type="primary"
+              :loading="starting"
+              :disabled="
+                !selectedDataset || !selectedTarget || runs.some((item) => item.status === 'running')
+              "
+              @click="start"
+              >运行评测</a-button
             >
-          </details>
-        </div>
-      </div>
+          </div>
+          <div v-if="!datasets.length" class="eval-dataset-info">
+            还没有数据集。<a-button
+              type="link"
+              @click="
+                tab = 'datasets';
+                openEditor();
+              "
+              >新建数据集</a-button
+            >
+          </div>
+          <div v-else-if="selectedDataset" class="eval-dataset-info">
+            {{ datasets.find((item) => item.id === selectedDataset)?.cases.length }} 条案例
+            <a-button
+              type="link"
+              @click="
+                tab = 'datasets';
+                openEditor(datasets.find((item) => item.id === selectedDataset));
+              "
+              >查看案例</a-button
+            >
+          </div>
+          <a-button type="link" class="eval-settings-toggle" @click="showSettings = !showSettings">{{
+            showSettings ? '收起运行设置' : '运行设置'
+          }}</a-button>
+          <div v-if="showSettings" class="eval-settings">
+            <label
+              >执行模型<a-select
+                v-model:value="selectedModel"
+                :options="modelOptions"
+                allow-clear
+                placeholder="平台默认模型"
+            /></label>
+            <label
+              >评判模型<a-select
+                v-model:value="selectedJudgeModel"
+                :options="modelOptions"
+                allow-clear
+                placeholder="平台默认模型"
+            /></label>
+          </div>
+          <p class="eval-note">运行会调用模型并产生费用；需要人工确认的任务会单独标记。</p>
+        </section>
+        <section class="eval-panel">
+          <div class="eval-panel-title">
+            <div>
+              <h2>评测记录</h2>
+              <p>每次运行保留当时的数据集与目标版本。</p>
+            </div>
+            <a-button :loading="loading" @click="refresh()"><Icon name="refresh" :size="16" />刷新</a-button>
+          </div>
+          <a-empty v-if="!runs.length && !loading" description="还没有评测记录" />
+          <div v-else class="eval-runs">
+            <button
+              v-for="run in runs"
+              :key="run.id"
+              type="button"
+              class="eval-run"
+              :class="{ selected: selectedRun?.id === run.id }"
+              @click="selectedRun = run"
+            >
+              <strong>{{ run.datasetName }}</strong>
+              <span
+                >{{ run.targetType === 'skill' ? 'Skill' : '场景' }} ·
+                {{ run.targetName || run.scenarioName }} · v{{
+                  run.targetVersion || run.scenarioVersion
+                }}</span
+              >
+              <span
+                >{{ label(run.status) }} · {{ run.passed }} 通过 / {{ run.failed ?? 0 }} 未通过 /
+                {{ run.errors ?? 0 }} 异常</span
+              >
+            </button>
+          </div>
+        </section>
+        <section v-if="selectedRun" class="eval-panel" aria-live="polite">
+          <div class="eval-panel-title">
+            <div>
+              <h2>逐条结果</h2>
+              <p>
+                {{ selectedRun.datasetName }} · {{ selectedRun.targetName || selectedRun.scenarioName }} v{{
+                  selectedRun.targetVersion || selectedRun.scenarioVersion
+                }}
+                · {{ selectedRun.passed }}/{{ selectedRun.total }} 通过
+              </p>
+            </div>
+          </div>
+          <div class="eval-results">
+            <details v-for="(item, index) in selectedRun.results" :key="index" class="eval-result">
+              <summary>
+                <span class="eval-case-title">{{ index + 1 }}. {{ selectedRun.cases[index]?.input }}</span
+                ><span :class="'eval-status ' + item.status">{{ label(item.status) }}</span>
+              </summary>
+              <p v-if="selectedRun.cases[index]?.expectedOutcome">
+                <strong>预期：</strong>{{ selectedRun.cases[index].expectedOutcome }}
+              </p>
+              <p v-if="item.reason"><strong>判断：</strong>{{ item.reason }}</p>
+              <div v-if="item.metrics?.length" class="eval-metrics">
+                <div v-for="metric in item.metrics" :key="metric.key">
+                  <strong>{{ metric.name }}</strong> · {{ Math.round(metric.score * 100) }} 分（达标
+                  {{ Math.round(metric.threshold * 100) }} 分）
+                  <p>{{ metric.reason }}</p>
+                </div>
+              </div>
+              <p v-if="item.answer" class="eval-answer"><strong>实际回复：</strong>{{ item.answer }}</p>
+              <RouterLink v-if="item.sessionId" :to="'/agent/chat/' + item.sessionId" class="text-link"
+                >查看完整会话和执行过程</RouterLink
+              >
+            </details>
+          </div>
+        </section>
+      </template>
     </div>
     <a-modal
       :open="editing"
@@ -339,6 +499,9 @@ onUnmounted(() => {
             <label>必须包含（每行一项）<a-textarea v-model:value="item.mustContain" :rows="2" /></label>
             <label>不得包含（每行一项）<a-textarea v-model:value="item.mustNotContain" :rows="2" /></label>
           </div>
+          <label
+            >预期调用工具（可选，每行一个工具名）<a-textarea v-model:value="item.expectedTools" :rows="2"
+          /></label>
         </div>
       </div>
       <a-button :disabled="cases.length >= 30" @click="cases.push(newCase())"
@@ -351,6 +514,80 @@ onUnmounted(() => {
 <style scoped>
 .eval-page .enterprise-page-inner {
   max-width: 1160px;
+}
+.eval-tabs {
+  margin-bottom: 18px;
+}
+.eval-empty {
+  margin: 36px 0 12px;
+}
+.eval-datasets {
+  display: grid;
+  gap: 10px;
+  margin-top: 20px;
+}
+.eval-dataset {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--surface-subtle-bg);
+}
+.eval-dataset strong {
+  color: var(--color-text-primary);
+}
+.eval-dataset p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+.eval-actions {
+  display: flex;
+  gap: 8px;
+  white-space: nowrap;
+}
+.eval-target-type {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 24px;
+  color: var(--color-text-primary);
+  font-size: 13px;
+}
+.eval-settings {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin-top: 12px;
+}
+.eval-settings label {
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+}
+.eval-settings :deep(.ant-select) {
+  width: 100%;
+}
+.eval-settings-toggle {
+  margin-top: 12px;
+  padding-left: 0;
+}
+.eval-metrics {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+.eval-metrics > div {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-card);
+  font-size: 13px;
+}
+.eval-metrics p {
+  margin: 5px 0 0;
+  color: var(--color-text-secondary);
 }
 .eval-alert {
   margin-bottom: 16px;
@@ -381,7 +618,7 @@ onUnmounted(() => {
 }
 .eval-form {
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr auto;
+  grid-template-columns: 1fr 1fr auto;
   align-items: end;
   gap: 14px;
   margin-top: 24px;
@@ -513,8 +750,13 @@ onUnmounted(() => {
 }
 @media (max-width: 560px) {
   .eval-form,
-  .eval-rule-fields {
+  .eval-rule-fields,
+  .eval-settings {
     grid-template-columns: 1fr;
+  }
+  .eval-dataset {
+    align-items: flex-start;
+    flex-direction: column;
   }
 }
 </style>

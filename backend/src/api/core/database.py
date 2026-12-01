@@ -236,6 +236,24 @@ async def init_db() -> None:
 
         await conn.run_sync(ensure_space_columns)
 
+        # 旧评测记录均为场景评测；保留原字段和历史快照，增量扩展 Skill 与评判模型。
+        def ensure_eval_target_columns(sync_conn):
+            from sqlalchemy import inspect, text
+
+            if "eval_run" not in inspect(sync_conn).get_table_names():
+                return
+            existing = {column["name"] for column in inspect(sync_conn).get_columns("eval_run")}
+            for name, ddl in {
+                "target_type": "VARCHAR(16) NOT NULL DEFAULT 'scenario'",
+                "skill_id": "INTEGER NULL",
+                "skill_revision_id": "INTEGER NULL",
+                "judge_model_id": "INTEGER NULL",
+            }.items():
+                if name not in existing:
+                    sync_conn.execute(text(f"ALTER TABLE eval_run ADD COLUMN {name} {ddl}"))
+
+        await conn.run_sync(ensure_eval_target_columns)
+
         def ensure_authoring_owner(sync_conn):
             from sqlalchemy import inspect, text
 

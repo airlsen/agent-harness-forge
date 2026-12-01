@@ -29,6 +29,7 @@ class BundleMeta(TypedDict, total=False):
     pluginBindings: list[dict]
     policy: dict
     skillAuthoring: dict  # 仅 Skill 编写会话
+    evalSkillRevisionId: int  # 仅 Skill 评测会话；防止能力失效后把空运行误记为通过
     # —— 场景能力引用：每轮由控制面解析成扩展能力下发，不进入清单 ——
     skills: list[dict]
     mcpServers: list[dict]
