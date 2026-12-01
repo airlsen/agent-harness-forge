@@ -512,9 +512,6 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.eval-page .enterprise-page-inner {
-  max-width: 1160px;
-}
 .eval-tabs {
   margin-bottom: 18px;
 }
