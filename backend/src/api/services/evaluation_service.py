@@ -6,7 +6,6 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from .scenario_service import scenario_service, iso
 from .session_service import session_service
-from .deepeval_judge import judge_case
 from .settings_service import resolve_session_connection
 from .space_service import is_visible
 from ..core.database import SessionFactory
@@ -16,6 +15,18 @@ from ..models.skill import Skill, SkillRevision
 
 MAX_CASES = 30
 CASE_TIMEOUT = 180
+
+
+def require_judge():
+    """仅运行评测时加载 DeepEval；缺少可选运行依赖不影响其他 API 启动。"""
+    try:
+        from .deepeval_judge import judge_case
+    except (ImportError, TypeError) as exc:
+        raise HTTPException(
+            503,
+            "DeepEval 未安装或版本不兼容。请在项目根目录使用当前虚拟环境执行：python -m pip install -e ./backend",
+        ) from exc
+    return judge_case
 
 
 def dataset_view(row):
@@ -89,6 +100,7 @@ class EvalService:
         owner: str,
         space_id: int | None = None,
     ):
+        require_judge()  # 先检查依赖，避免创建会立即失败的评测批次。
         async with SessionFactory() as db:
             dataset = await self.dataset(db, dataset_id, owner)
             skill_id = skill_revision_id = None
@@ -225,7 +237,7 @@ class EvalService:
                     for message in detail["messages"]
                     if message["role"] == "tool" and message.get("meta", {}).get("tool")
                 ]
-                scores = await judge_case(case, answer, run["judgeModelId"] or run["modelId"], tools)
+                scores = await require_judge()(case, answer, run["judgeModelId"] or run["modelId"], tools)
             except Exception as exc:
                 return {
                     "status": "error",
