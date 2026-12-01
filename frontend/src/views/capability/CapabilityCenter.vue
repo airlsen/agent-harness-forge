@@ -53,13 +53,29 @@ async function mcpMoved() {
   movingMcp.value = null;
   await load();
 }
-/** 基础工具状态：策略未允许 / 本空间已关闭 / 正常（只读或写入） */
+/** 目录展示装配条件；状态并不代表某个会话已加载该工具。 */
 function toolStatus(tool: Tool): { label: string; color?: string } {
   if (tool.policyAllowed === false) return { label: '策略未允许' };
   if (tool.spaceEnabled === false) return { label: '本空间已关闭' };
-  return tool.permission === 'read'
-    ? { label: '只读', color: 'success' }
-    : { label: '写入会话目录', color: 'warning' };
+  if (tool.name === tool.requires && tool.group === 'base') return { label: '基础能力', color: 'success' };
+  if (tool.requires === 'read') return { label: '随读取开放', color: 'success' };
+  if (tool.requires === 'write') return { label: '随写入开放', color: 'warning' };
+  if (tool.requires === 'skill') return { label: '授权 Skill 时', color: 'processing' };
+  if (tool.requires === 'web_search' || tool.requires === 'web_fetch')
+    return { label: '开启联网时', color: 'processing' };
+  if (tool.group && tool.group !== 'base') return { label: '按场景启用', color: 'processing' };
+  return { label: '基础能力', color: 'success' };
+}
+function toolCondition(tool: Tool) {
+  if (tool.name === tool.requires && tool.group === 'base') return '新会话默认装配，受执行策略和空间开关限制';
+  if (tool.requires === 'read') return '随文件读取开放（关联代码时也可只读访问）';
+  if (tool.requires === 'write') return '随生成与修改文件开放';
+  if (tool.requires === 'skill') return '当前会话有已授权的 Skill 时开放';
+  if (tool.requires === 'web_search') return '当前会话授权联网搜索且平台已配置搜索时开放';
+  if (tool.requires === 'web_fetch') return '当前会话授权联网且平台允许网页抓取时开放';
+  if (tool.group === 'skill-script') return '已授权的 Skill 含脚本且策略允许时开放';
+  if (tool.group && tool.group !== 'base') return '场景配置并经过平台策略和空间开关后开放';
+  return '新会话默认装配，受执行策略和空间开关限制';
 }
 const query = ref('');
 const loading = ref(true);
@@ -192,13 +208,13 @@ const tab = computed(() => {
   return ['skills', 'mcp'].includes(requestedTab) ? requestedTab : 'tools';
 });
 const tabs = computed(() => [
-  { value: 'tools', label: '基础工具', count: app.tools.length },
+  { value: 'tools', label: '内置工具', count: app.catalogTools.length },
   { value: 'plugins', label: '插件', count: pluginRows.value.length },
   { value: 'skills', label: 'Skills', count: publishedSkills.value.length },
   { value: 'mcp', label: 'MCP', count: mcp.value?.items.length },
 ]);
 const searchCopy: Record<string, { placeholder: string; label: string }> = {
-  tools: { placeholder: '搜索用途、名称或说明', label: '搜索基础工具' },
+  tools: { placeholder: '搜索工具名称或用途', label: '搜索内置工具' },
   plugins: { placeholder: '搜索插件、工具或说明', label: '搜索插件' },
   skills: { placeholder: '搜索技能名称或说明', label: '搜索技能' },
   mcp: { placeholder: '搜索服务名称或地址', label: '搜索 MCP 服务' },
@@ -239,7 +255,7 @@ function mcpDescription(server: McpServer) {
   return server.serverInfo?.version ? `${name} · ${String(server.serverInfo.version)}` : name;
 }
 const visibleTools = computed(() =>
-  app.tools.filter((tool) =>
+  app.catalogTools.filter((tool) =>
     `${tool.name} ${tool.title} ${tool.description}`.toLowerCase().includes(query.value.trim().toLowerCase()),
   ),
 );
@@ -308,25 +324,26 @@ const visiblePlugins = computed(() =>
 const pendingPluginCount = computed(() => pluginRows.value.filter((row) => row.pending).length);
 const related = computed(() =>
   app.availableScenarios.filter(
-    (s) => shownTool.value && s.payload.capabilities.builtin_tool_names.includes(shownTool.value.name),
+    (s) =>
+      shownTool.value &&
+      s.payload.capabilities.builtin_tool_names.includes(shownTool.value.requires ?? shownTool.value.name),
   ),
 );
 const guidance: Record<string, { example: string; boundary: string }> = {
-  current_time: {
-    example: '请告诉我当前日期和时间，作为报告的时间依据。',
-    boundary: '读取执行环境的当前时间，不访问外部业务系统。',
-  },
-  workspace_list: {
-    example: '请列出本次会话已经生成的文件。',
-    boundary: '只查看当前会话工作目录，不会列出其他会话文件。',
-  },
-  workspace_read: {
+  read: {
     example: '请阅读当前会话中的报告文件，并提炼关键结论。',
-    boundary: '只能读取当前会话工作目录内的文本文件，不读取服务器任意路径。',
+    boundary:
+      '只能读取当前会话工作目录、已关联代码项目与 Skill 资料，不读取服务器任意路径；密钥类文件不可读取。',
   },
-  workspace_write: {
+  write: {
     example: '请把分析结果整理成 Markdown 文件，供我预览和下载。',
-    boundary: '直接写入当前会话目录，无需逐次确认；受文件数量与容量配额约束，不能写到会话目录之外。',
+    boundary:
+      '直接写入或局部修改当前会话目录中的文件，无需逐次确认；受文件数量与容量配额约束，不能写到会话目录之外或隐藏目录。',
+  },
+  bash: {
+    example: '请运行项目里的测试脚本，告诉我哪些用例失败了。',
+    boundary:
+      '命令在系统沙箱中执行，只能写入当前会话目录；确需写到别处时会先请你确认，高危系统命令一律拒绝。',
   },
   todo_write: {
     example: '请把这次任务拆成待办清单，并逐步更新进度。',
@@ -594,9 +611,10 @@ function closeTool() {
   if (route.query.tool) void router.replace({ query: { ...route.query, tool: undefined } });
 }
 watch(
-  [() => route.query.tool, () => app.tools],
+  [() => route.query.tool, () => app.catalogTools],
   () => {
-    if (route.query.tool) detail.value = app.tools.find((tool) => tool.name === route.query.tool) ?? null;
+    if (route.query.tool)
+      detail.value = app.catalogTools.find((tool) => tool.name === route.query.tool) ?? null;
   },
   { immediate: true },
 );
@@ -649,6 +667,9 @@ onMounted(load);
         <template #action><a-button size="small" @click="load">重试</a-button></template>
       </a-alert>
       <template v-if="tab === 'tools'">
+        <p class="small-text muted-text">
+          这里列出平台实际接入的内置工具。每条会话最终可用的工具取决于策略、空间和已选能力。
+        </p>
         <CatalogGrid v-if="visibleTools.length">
           <CatalogCard
             v-for="tool in visibleTools"
@@ -660,6 +681,9 @@ onMounted(load);
             :status="toolStatus(tool).label"
             :status-color="toolStatus(tool).color"
           >
+            <template #sub
+              ><span>{{ tool.source ?? '平台' }} 提供</span><span>{{ toolCondition(tool) }}</span></template
+            >
             <template #footer>
               <a-button type="text" size="small" :aria-label="`查看${tool.title}详情`" @click="detail = tool">
                 <template #icon><Icon name="information-line" :size="14" /></template>详情
@@ -940,7 +964,7 @@ onMounted(load);
         <Icon name="shield" :size="14" /><span>{{
           tab === 'plugins'
             ? '插件包上传只做静态契约检查，不会执行包内代码；审核通过后才能由场景授权使用。'
-            : '实际调用范围由场景授权和平台策略决定。'
+            : '这里是工具目录；打开会话侧栏「能力」，可查看该会话已配置的工具。'
         }}</span>
       </div>
     </div>
@@ -1150,7 +1174,11 @@ onMounted(load);
           <p>{{ guidance[shownTool.name]?.boundary ?? '执行范围由场景与平台策略共同限制。' }}</p>
         </div>
         <div class="detail-block">
-          <h3>适用场景</h3>
+          <h3>启用条件</h3>
+          <p>{{ toolCondition(shownTool) }}。工具来源：{{ shownTool.source ?? '平台' }}。</p>
+        </div>
+        <div v-if="['todo', 'jobs', 'goal'].includes(shownTool.group ?? '')" class="detail-block">
+          <h3>引用此工具的场景</h3>
           <p v-if="!related.length">暂无预置或已发布场景引用此工具。维护者可在场景中配置授权。</p>
           <a-list v-else class="related-scenario-list" :data-source="related">
             <template #renderItem="{ item: scenario }">

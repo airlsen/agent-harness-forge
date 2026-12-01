@@ -14,6 +14,8 @@ dependencies = [
     "asyncpg>=0.30",
     "httpx>=0.28",
     "PyYAML>=6.0",
+    "deepeval>=3.0,<4",
+    "sentry-sdk>=2,<3",  # DeepEval 3.x uses the Sentry 2.x init options
 ]
 
 [project.optional-dependencies]

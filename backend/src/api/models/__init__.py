@@ -7,6 +7,7 @@ from .session_file import SessionFile, SessionFileChange
 from .space import Space
 from .skill import Skill, SkillRevision, SkillAuthoringSession, SkillAuthoringMessage, SkillAuthoringFile
 from .user import User, LoginSession, EmailVerification
+from .evaluation import EvalDataset, EvalRun
 
 __all__ = [
     "AgentScenario",
@@ -34,4 +35,6 @@ __all__ = [
     "User",
     "LoginSession",
     "EmailVerification",
+    "EvalDataset",
+    "EvalRun",
 ]

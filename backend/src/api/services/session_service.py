@@ -1,6 +1,8 @@
 """业务会话：不可变场景/策略/模型快照、后台执行、持久化消息与可重连事件。"""
 
 import asyncio
+import hashlib
+import json
 import logging
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -29,6 +31,8 @@ from . import capability_service
 from .capability_service import CapabilityChoice, selection_of
 from .settings_service import environment_ref, resolve_session_connection
 from .space_service import PUBLIC_SPACE_ID, effective_policy, is_visible, space_brief, space_map
+from .capability_service import skill_ref
+from ..models.skill import Skill, SkillRevision
 
 log = logging.getLogger(__name__)
 
@@ -214,7 +218,9 @@ class SessionService:
             },
         }
 
-    async def create(self, scenario_id, *, user_id: str, model_id=None, is_test=False, space_id=None):
+    async def create(
+        self, scenario_id, *, user_id: str, model_id=None, is_test=False, space_id=None, scenario_version=None
+    ):
         async with SessionFactory() as db:
             scenario = await scenario_service.row(db, scenario_id)
             # 会话所在空间：发起时的当前空间（场景须在本空间或公共）；否则跟随场景所在空间
@@ -225,7 +231,9 @@ class SessionService:
             # 模型属于本次会话，与场景无关：显式选择优先，否则使用平台默认模型。
             config = await resolve_session_connection(db, model_id)
             chosen_version = (
-                scenario.current_version
+                scenario_version
+                if scenario_version is not None
+                else scenario.current_version
                 if is_test
                 else scenario.published_version or scenario.current_version
             )
@@ -277,6 +285,70 @@ class SessionService:
             await db.refresh(row)
             return self.view(row, segment, spaces=await space_map(db))
 
+    async def create_skill_eval(
+        self, skill_id: int, revision_id: int, *, user_id: str, model_id: int, space_id: int | None
+    ):
+        """单 Skill 的专用测试会话；冻结修订与策略，不借用任何业务场景。"""
+        async with SessionFactory() as db:
+            skill = await db.get(Skill, skill_id)
+            revision = await db.get(SkillRevision, revision_id)
+            if not skill or not revision or revision.skill_id != skill.id:
+                raise HTTPException(404, "Skill 发布版本不存在")
+            if not is_visible(skill.space_id, space_id):
+                raise HTTPException(404, "Skill 发布版本不存在")
+            session_space = space_id or skill.space_id or PUBLIC_SPACE_ID
+            policy = await effective_policy(db, session_space)
+            config = await resolve_session_connection(db, model_id)
+            bundle = Bundle(
+                profile_patch={
+                    "mode": "standard",
+                    "systemPrompt": {
+                        "identity": "你是 AgentHarness Forge 的 Skill 评测助手。",
+                        "domain": "按当前会话加载的 Skill 完成用户任务；只使用实际可用的工具，并如实报告结果。",
+                        "safety": ["不要编造工具结果；需要人工确认时等待确认。"],
+                        "workspace": ["所有产物仅允许保存在当前会话的受限工作区。"],
+                    },
+                },
+                plugin_mounts=["forge-runtime"],
+                policy_ref=hashlib.sha256(json.dumps(policy, sort_keys=True).encode()).hexdigest()[:16],
+                meta={
+                    "builtin_tools": list(policy.get("allowedTools", [])),
+                    "plugin_tools": [],
+                    "pluginBindings": [],
+                    "policy": policy,
+                    "skills": [skill_ref(skill, revision)],
+                    "mcpServers": [],
+                    "webSearch": False,
+                    "scenarioName": f"Skill 评测 · {skill.name}",
+                    "isTest": True,
+                    "evalSkillRevisionId": revision.id,
+                    "model": config["model"],
+                    "modelName": config["name"],
+                    "modelConnectionId": config["id"],
+                    "modelRevision": config.get("revision", ""),
+                    "environmentRef": await environment_ref(db),
+                    "inputPrice": config.get("inputPrice"),
+                    "outputPrice": config.get("outputPrice"),
+                },
+            )
+            row = AgentSession(
+                tenant_id="sandbox",
+                space_id=session_space,
+                user_id=user_id,
+                scenario_id=0,
+                scenario_version=revision.published_version or 0,
+                bundle_hash=bundle.bundle_hash,
+                bundle_snapshot=asdict(bundle),
+                status="idle",
+            )
+            db.add(row)
+            await db.flush()
+            segment = segment_from_connection(row.id, config)
+            db.add(segment)
+            await db.commit()
+            await db.refresh(row)
+            return self.view(row, segment, spaces=await space_map(db))
+
     async def list(self, *, user_id: str | None, include_tests=False, include_archived=False, space_id=None):
         """会话列表；传入 space_id 时只列这个空间的会话（会话不显示公共空间的）。"""
         async with SessionFactory() as db:
@@ -322,7 +394,18 @@ class SessionService:
             approvals = (
                 await db.scalars(
                     select(ApprovalTicket).where(
-                        ApprovalTicket.session_id == session_id, ApprovalTicket.status == "pending"
+                        ApprovalTicket.session_id == session_id,
+                        ApprovalTicket.status == "pending",
+                        ApprovalTicket.kind == "tool",
+                    )
+                )
+            ).all()
+            questions = (
+                await db.scalars(
+                    select(ApprovalTicket).where(
+                        ApprovalTicket.session_id == session_id,
+                        ApprovalTicket.status == "pending",
+                        ApprovalTicket.kind == "question",
                     )
                 )
             ).all()
@@ -375,8 +458,21 @@ class SessionService:
                         "tool": ticket.tool,
                         "arguments": ticket.decision_payload.get("arguments", ticket.args_digest),
                         "status": ticket.status,
+                        **(
+                            {"reason": ticket.decision_payload["reason"]}
+                            if ticket.decision_payload.get("reason")
+                            else {}
+                        ),
                     }
                     for ticket in approvals
+                ],
+                "pendingQuestions": [
+                    {
+                        "ticketId": ticket.id,
+                        "questions": ticket.decision_payload.get("questions", []),
+                        "status": ticket.status,
+                    }
+                    for ticket in questions
                 ],
             }
 
@@ -448,6 +544,11 @@ class SessionService:
                 runtime_caps, active_caps = await capability_service.resolve(
                     db, row.bundle_snapshot.get("meta", {}), selection
                 )
+                expected_revision = row.bundle_snapshot.get("meta", {}).get("evalSkillRevisionId")
+                if expected_revision and not any(
+                    item.get("revisionId") == expected_revision for item in active_caps.get("skills", [])
+                ):
+                    raise HTTPException(409, "评测的 Skill 版本已不可用，请重新发起评测")
                 segment = previous
                 if model_id is not None and model_id != previous.connection_id:
                     # 切换目标必须存在且已启用（404 / 409）；沿用当前模型则不受其后启停影响。
@@ -679,6 +780,8 @@ class SessionService:
                         decision_payload={
                             "runnerTicketId": payload["ticketId"],
                             "arguments": payload.get("arguments", {}),
+                            # 需要确认的原因（如终端命令请求突破沙箱时模型给出的理由），刷新页面后确认卡片照样显示
+                            **({"reason": payload["reason"]} if payload.get("reason") else {}),
                         },
                     )
                     db.add(ticket)
@@ -699,6 +802,42 @@ class SessionService:
                             "cancelled": "cancelled",
                         }.get(payload.get("action"), "denied")
                         ticket.decided_at = datetime.now(timezone.utc)
+                        payload = {**payload, "ticketId": ticket.id}
+                elif kind == "question_required":
+                    ticket = ApprovalTicket(
+                        session_id=session_id,
+                        tool_call_id=payload["ticketId"],
+                        tool="ask_user_question",
+                        kind="question",
+                        args_digest=str(payload.get("questions", []))[:4096],
+                        status="pending",
+                        decision_payload={
+                            "runnerTicketId": payload["ticketId"],
+                            "questions": payload.get("questions", []),
+                        },
+                    )
+                    db.add(ticket)
+                    await db.flush()
+                    payload = {**payload, "ticketId": ticket.id}
+                elif kind == "question_resolved":
+                    ticket = await db.scalar(
+                        select(ApprovalTicket).where(
+                            ApprovalTicket.session_id == session_id,
+                            ApprovalTicket.tool_call_id == str(payload.get("ticketId", "")),
+                        )
+                    )
+                    if ticket:
+                        ticket.status = {
+                            "answered": "answered",
+                            "cancelled": "cancelled",
+                            "timeout": "timeout",
+                        }.get(payload.get("action"), "cancelled")
+                        ticket.decided_at = datetime.now(timezone.utc)
+                        if payload.get("answers") is not None:
+                            ticket.decision_payload = {
+                                **ticket.decision_payload,
+                                "answers": payload["answers"],
+                            }
                         payload = {**payload, "ticketId": ticket.id}
                 elif kind == "tool_result":
                     db.add(
@@ -795,7 +934,10 @@ class SessionService:
                 if kind in TRANSIENT_KINDS:
                     # 流式片段只累计（中断时保留为部分输出）并推送，不落库
                     text = str(payload.get("text") or "")
-                    if kind == "message_delta":
+                    if kind == "live_reset":
+                        partial = ""
+                        partial_reasoning = ""
+                    elif kind == "message_delta":
                         partial += text
                     else:
                         partial_reasoning += text
@@ -867,13 +1009,15 @@ class SessionService:
         async with SessionFactory() as db:
             pending = (
                 await db.scalars(
-                    select(ApprovalTicket.tool_call_id).where(
+                    select(ApprovalTicket).where(
                         ApprovalTicket.session_id == session_id, ApprovalTicket.status == "pending"
                     )
                 )
             ).all()
-        for ticket_id in pending:
-            await persist("approval_resolved", {"ticketId": ticket_id, "action": "cancelled"}, "tools")
+        for ticket in pending:
+            # 遗留的挂起项随回合结束统一取消（Runner 正常会先自行结算；提问发 question_resolved 保持卡片状态一致）
+            kind = "question_resolved" if ticket.kind == "question" else "approval_resolved"
+            await persist(kind, {"ticketId": ticket.tool_call_id, "action": "cancelled"}, "tools")
         if turn.get("messageId"):
             try:
                 if baseline is not None:
