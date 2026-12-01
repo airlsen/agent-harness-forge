@@ -9,7 +9,6 @@ from src.api.models.skill import Skill, SkillRevision
 from src.api.routes import evaluation as routes
 from src.api.schemas.agent_scenario import ScenarioPayload
 from src.api.services import evaluation_service as module
-from src.api.services import deepeval_judge
 from src.api.services.scenario_service import scenario_service
 
 pytest_plugins = ("test_session_switch",)
@@ -53,7 +52,7 @@ async def test_dataset_run_snapshots_published_version_and_owner(env, monkeypatc
             }
         ]
 
-    monkeypatch.setattr(module, "judge_case", judge)
+    monkeypatch.setattr(module, "require_judge", lambda: judge)
     service = module.EvalService()
     started = await service.start(
         dataset["id"], "scenario", env["scenario"]["id"], env["models"]["chat"]["id"], None, "admin"
@@ -125,7 +124,7 @@ async def test_skill_eval_uses_published_revision_in_isolated_session(env, monke
             }
         ]
 
-    monkeypatch.setattr(module, "judge_case", judge)
+    monkeypatch.setattr(module, "require_judge", lambda: judge)
     service = module.EvalService()
     started = await service.start(1, "skill", skill_id, env["models"]["chat"]["id"], None, "admin", 1)
     await service.tasks[started["id"]]
@@ -163,6 +162,7 @@ async def test_deepeval_scores_expectation_relevancy_and_tools(monkeypatch):
         }
         return schema.model_construct(**values)
 
+    deepeval_judge = pytest.importorskip("src.api.services.deepeval_judge")
     monkeypatch.setattr(deepeval_judge.ForgeJudge, "a_generate", fake_model)
     scores = await deepeval_judge.judge_case(
         {"input": "分析需求", "expectedOutcome": "给出风险", "expectedTools": ["read"]},
@@ -172,3 +172,20 @@ async def test_deepeval_scores_expectation_relevancy_and_tools(monkeypatch):
     )
     assert [item["key"] for item in scores] == ["task", "relevancy", "tools"]
     assert all(item["passed"] for item in scores)
+
+
+def test_missing_deepeval_does_not_break_api_import(monkeypatch):
+    import builtins
+
+    original_import = builtins.__import__
+
+    def missing_judge(name, *args, **kwargs):
+        if name == "deepeval_judge" and kwargs.get("level", args[4] if len(args) > 4 else 0) == 1:
+            raise ModuleNotFoundError("No module named 'deepeval'")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", missing_judge)
+    with pytest.raises(HTTPException) as error:
+        module.require_judge()
+    assert error.value.status_code == 503
+    assert "pip install" in error.value.detail
