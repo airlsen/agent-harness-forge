@@ -180,7 +180,7 @@ def test_missing_deepeval_does_not_break_api_import(monkeypatch):
     original_import = builtins.__import__
 
     def missing_judge(name, *args, **kwargs):
-        if name == "deepeval_judge" and kwargs.get("level", args[4] if len(args) > 4 else 0) == 1:
+        if "deepeval_judge" in name:
             raise ModuleNotFoundError("No module named 'deepeval'")
         return original_import(name, *args, **kwargs)
 
